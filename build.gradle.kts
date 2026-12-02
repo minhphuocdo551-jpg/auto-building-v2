@@ -17,17 +17,6 @@ repositories {
         name = "meteor-maven-snapshots"
         url = uri("https://maven.meteordev.org/snapshots")
     }
-    exclusiveContent {
-        forRepository {
-            maven {
-                name = "Modrinth"
-                url = uri("https://api.modrinth.com/maven")
-            }
-        }
-        filter {
-            includeGroup("maven.modrinth")
-        }
-    }
 }
 
 dependencies {
@@ -38,10 +27,6 @@ dependencies {
 
     // Meteor
     modImplementation(libs.meteor.client)
-
-    // Litematica + MaLiLib (chi de bien dich, khong dong goi vao jar)
-    modCompileOnly("maven.modrinth:litematica:0.26.7")
-    modCompileOnly("maven.modrinth:malilib:0.27.2")
 }
 
 tasks {
