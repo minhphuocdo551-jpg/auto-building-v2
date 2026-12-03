@@ -161,11 +161,29 @@ public class AutoBuildPlus extends Module {
         throw new NoSuchFieldException(name);
     }
 
+    private String litematicaError = "";
+
     private Object selectedPlacement() {
         try {
             Object mgr = invokeStatic("fi.dy.masa.litematica.data.DataManager", "getSchematicPlacementManager");
-            return invoke(mgr, "getSelectedSchematicPlacement");
+            Object sel = invoke(mgr, "getSelectedSchematicPlacement");
+            if (sel != null) return sel;
+            // Chua chon placement: lay cai dau tien trong danh sach
+            for (String name : new String[]{"getAllSchematicsPlacements", "getAllSchematicPlacements"}) {
+                try {
+                    Object list = invoke(mgr, name);
+                    if (list instanceof List<?> l && !l.isEmpty()) {
+                        warnOnce("firstplacement", "Chua chon placement, dung placement dau tien trong danh sach Litematica.");
+                        return l.get(0);
+                    }
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+            litematicaError = "Litematica chua co placement nao (load schematic roi them vao Schematic Placements)";
+            return null;
         } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            litematicaError = c.getClass().getSimpleName() + ": " + c.getMessage();
             return null;
         }
     }
@@ -178,15 +196,81 @@ public class AutoBuildPlus extends Module {
         }
     }
 
+    private static int[] boundsOf(Object b) {
+        try {
+            return new int[]{prop(b, "minX"), prop(b, "minY"), prop(b, "minZ"),
+                prop(b, "maxX"), prop(b, "maxY"), prop(b, "maxZ")};
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object p1 = invoke(b, "getPos1");
+            Object p2 = invoke(b, "getPos2");
+            if (p1 instanceof net.minecraft.util.math.Vec3i a && p2 instanceof net.minecraft.util.math.Vec3i c) {
+                return new int[]{Math.min(a.getX(), c.getX()), Math.min(a.getY(), c.getY()), Math.min(a.getZ(), c.getZ()),
+                    Math.max(a.getX(), c.getX()), Math.max(a.getY(), c.getY()), Math.max(a.getZ(), c.getZ())};
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static int[] union(int[] a, int[] b) {
+        if (a == null) return b;
+        return new int[]{Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.min(a[2], b[2]),
+            Math.max(a[3], b[3]), Math.max(a[4], b[4]), Math.max(a[5], b[5])};
+    }
+
+    /** Liet ke ham co chu Box/Region de bao loi cho de. */
+    private static String describeMethods(Object o) {
+        StringBuilder sb = new StringBuilder();
+        for (java.lang.reflect.Method m : o.getClass().getMethods()) {
+            String n = m.getName();
+            if (n.contains("Box") || n.contains("Region") || n.contains("Size")) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(n);
+            }
+        }
+        return sb.toString();
+    }
+
     /** Doc khung bao quanh placement: tra ve {minX,minY,minZ,maxX,maxY,maxZ} hoac null. */
     private int[] boxOf(Object placement) {
+        // Cach 1: ham khung bao tong (Litematica ban cu)
         for (String name : new String[]{"getEclosingBox", "getEnclosingBox"}) {
             try {
                 Object b = invoke(placement, name);
-                return new int[]{prop(b, "minX"), prop(b, "minY"), prop(b, "minZ"),
-                    prop(b, "maxX"), prop(b, "maxY"), prop(b, "maxZ")};
+                if (b != null) {
+                    int[] r = boundsOf(b);
+                    if (r != null) return r;
+                }
             } catch (Throwable ignored) {
             }
+        }
+
+        // Cach 2: ghep khung tu cac sub-region (Litematica ban moi)
+        try {
+            Object all = invoke(placement, "getAllSubRegionsPlacements");
+            List<String> names = new ArrayList<>();
+            if (all instanceof Map<?, ?> m) {
+                for (Object k : m.keySet()) names.add(String.valueOf(k));
+            } else if (all instanceof Collection<?> c) {
+                for (Object o : c) names.add(o instanceof String str ? str : String.valueOf(invoke(o, "getName")));
+            }
+
+            java.lang.reflect.Method mBox = placement.getClass().getMethod("getSubRegionBoxFor", String.class);
+            int[] result = null;
+            for (String n : names) {
+                Object b = mBox.invoke(placement, n);
+                if (b == null) continue;
+                int[] r = boundsOf(b);
+                if (r != null) result = union(result, r);
+            }
+            if (result != null) return result;
+            litematicaError = "co " + names.size() + " sub-region nhung khong doc duoc toa do. Ham: " + describeMethods(placement);
+        } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            litematicaError = "ghep khung that bai: " + c.getClass().getSimpleName() + " " + c.getMessage()
+                + ". Ham: " + describeMethods(placement);
         }
         return null;
     }
@@ -198,13 +282,13 @@ public class AutoBuildPlus extends Module {
     public void onActivate() {
         Object placement = selectedPlacement();
         if (placement == null) {
-            error("Khong thay schematic placement. Cai Litematica, load schematic va chon placement truoc.");
+            error("Khong doc duoc Litematica: %s", litematicaError.isEmpty() ? "khong co placement" : litematicaError);
             toggle();
             return;
         }
         int[] box = boxOf(placement);
         if (box == null) {
-            error("Khong doc duoc khung schematic tu Litematica (phien ban Litematica khong tuong thich).");
+            error("Khong doc duoc khung schematic tu Litematica: %s", litematicaError);
             toggle();
             return;
         }
@@ -314,7 +398,10 @@ public class AutoBuildPlus extends Module {
 
         World schematic = schematicWorld();
         Object placement = selectedPlacement();
-        if (schematic == null || placement == null) return;
+        if (schematic == null || placement == null) {
+            warnOnce("noschem", "Chua doc duoc schematic tu Litematica (da load schematic va bat hien thi chua?).");
+            return;
+        }
 
         boolean scannedNow = false;
         if (scanTimer-- <= 0) {
