@@ -294,6 +294,7 @@ public class AutoBuildPlus extends Module {
         }
         maxY = box[4];
         currentY = Math.min(maxY, box[1] + startLayer.get());
+        info("Khung schematic: (%d,%d,%d) -> (%d,%d,%d), %d tang", box[0], box[1], box[2], box[3], box[4], box[5], box[4] - box[1] + 1);
         tickCount = 0;
         lastProgressTick = 0;
         recoveries = 0;
