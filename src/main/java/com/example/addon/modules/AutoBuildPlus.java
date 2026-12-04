@@ -51,7 +51,7 @@ import java.util.stream.Collectors;
  * Litematica duoc goi bang reflection, nen chi can cai Litematica trong thu muc mods.
  */
 public class AutoBuildPlus extends Module {
-    public enum PlaceMode { Rotate, ProtocolV2, Normal }
+    public enum PlaceMode { Rotate, Litematica, ProtocolV2, Normal }
 
     private enum State { BUILD, TO_CHEST, OPEN_CHEST, TAKE }
 
@@ -105,7 +105,7 @@ public class AutoBuildPlus extends Module {
     // ---- Placing ----
     private final Setting<PlaceMode> placeMode = sgPlace.add(new EnumSetting.Builder<PlaceMode>()
         .name("place-mode")
-        .description("Rotate: xoay theo huong block (moi server). ProtocolV2: Easy Place (can Carpet/plugin Paper). Normal: dat thang.")
+        .description("Rotate: xoay theo huong block (moi server). Litematica: dung Easy Place cua chinh Litematica (dung huong cho hopper, den, can gat; can server ho tro). ProtocolV2: tu ma hoa. Normal: dat thang.")
         .defaultValue(PlaceMode.Rotate).build());
 
     // ---- State ----
@@ -116,6 +116,9 @@ public class AutoBuildPlus extends Module {
     private int lastPathCmd, walkRetries, chestRetries, breakTicks;
     private int exhaustedUntil, containerCacheTick = -10000;
     private boolean hasBlocked, unloaded;
+    private boolean litematicaEasyOn;
+    private Boolean prevEasyMode;
+    private final Map<BlockPos, Integer> easyAttempts = new HashMap<>();
     private Vec3d lastPos;
     private BlockPos walkTarget, chestTarget, breaking;
 
@@ -308,6 +311,7 @@ public class AutoBuildPlus extends Module {
 
     @Override
     public void onDeactivate() {
+        restoreEasyPlaceConfig();
         stopPath();
         closeContainer();
         currentY = Integer.MIN_VALUE;
@@ -862,6 +866,18 @@ public class AutoBuildPlus extends Module {
         }
         if (item.found()) InvUtils.swap(item.slot(), false);
 
+        if (placeMode.get() == PlaceMode.Litematica) {
+            int tries = easyAttempts.merge(pos, 1, Integer::sum);
+            if (tries > 8) { // Litematica khong dat duoc o day -> bo qua de khoi lap vo han
+                warning("Easy Place cua Litematica khong dat duoc block tai %s, bo qua.", pos.toShortString());
+                blacklist(pos);
+                easyAttempts.remove(pos);
+                return false;
+            }
+            if (placeViaLitematica(pos)) return true;
+            warnOnce("litefail", "Khong goi duoc Easy Place cua Litematica, dung che do Rotate thay the.");
+        }
+
         BlockPos neighbor = side != null ? pos.offset(side) : pos;
         Direction clickFace = side != null ? side.getOpposite() : Direction.UP;
 
@@ -877,7 +893,7 @@ public class AutoBuildPlus extends Module {
         Runnable click = () -> mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND,
             new BlockHitResult(finalHit, fFace, fNeighbor, false));
 
-        Direction look = placeMode.get() == PlaceMode.Rotate ? lookDirectionFor(want) : null;
+        Direction look = (placeMode.get() == PlaceMode.Rotate || placeMode.get() == PlaceMode.Litematica) ? lookDirectionFor(want) : null;
         if (look != null) {
             float yaw = look.getAxis().isHorizontal() ? yawOf(look) : mc.player.getYaw();
             float pitch = look == Direction.UP ? -90f : look == Direction.DOWN ? 90f : 0f;
@@ -887,6 +903,51 @@ public class AutoBuildPlus extends Module {
         }
         mc.player.swingHand(Hand.MAIN_HAND);
         return true;
+    }
+
+
+    // =====================================================================
+    // Easy Place cua chinh Litematica (WorldUtils.handleEasyPlace)
+    // =====================================================================
+    private Object easyPlaceModeConfig() throws Exception {
+        return Class.forName("fi.dy.masa.litematica.config.Configs$Generic").getField("EASY_PLACE_MODE").get(null);
+    }
+
+    private boolean placeViaLitematica(BlockPos pos) {
+        try {
+            if (!litematicaEasyOn) {
+                Object cfg = easyPlaceModeConfig();
+                prevEasyMode = (Boolean) cfg.getClass().getMethod("getBooleanValue").invoke(cfg);
+                cfg.getClass().getMethod("setBooleanValue", boolean.class).invoke(cfg, true);
+                litematicaEasyOn = true;
+            }
+            // Quay nhin vao giua block can dat de tia nhin cua Litematica trung schematic
+            Vec3d eye = mc.player.getEyePos();
+            Vec3d c = Vec3d.ofCenter(pos);
+            double dx = c.x - eye.x, dy = c.y - eye.y, dz = c.z - eye.z;
+            double h = Math.sqrt(dx * dx + dz * dz);
+            mc.player.setYaw((float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
+            mc.player.setPitch((float) -Math.toDegrees(Math.atan2(dy, h)));
+
+            Object r = Class.forName("fi.dy.masa.litematica.util.WorldUtils")
+                .getMethod("handleEasyPlace", net.minecraft.client.MinecraftClient.class).invoke(null, mc);
+            return !(r instanceof Boolean b) || b;
+        } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            warnOnce("litefail2", "Easy Place Litematica loi: " + c.getClass().getSimpleName() + " " + c.getMessage());
+            return false;
+        }
+    }
+
+    private void restoreEasyPlaceConfig() {
+        if (!litematicaEasyOn) return;
+        try {
+            Object cfg = easyPlaceModeConfig();
+            cfg.getClass().getMethod("setBooleanValue", boolean.class).invoke(cfg, prevEasyMode != null && prevEasyMode);
+        } catch (Throwable ignored) {
+        }
+        litematicaEasyOn = false;
+        easyAttempts.clear();
     }
 
     private static float yawOf(Direction d) {
